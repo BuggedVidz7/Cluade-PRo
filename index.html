@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Teleprompter camera</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-title" content="Prompter">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#000;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+[hidden]{display:none!important}
+video{width:100%;height:100%;object-fit:contain;background:#000}
+#cam{position:fixed;inset:0;object-fit:cover}
+#cam.front{transform:scaleX(-1)}
+#view{position:fixed;left:0;right:0;top:env(safe-area-inset-top);height:45%;overflow-y:auto;scrollbar-width:none;background:rgba(0,0,0,.45)}
+#view::-webkit-scrollbar{display:none}
+#text{max-width:700px;margin:0 auto;padding:4vh 18px 40vh;font-size:var(--fs,30px);line-height:1.35;font-weight:700;text-align:center;white-space:pre-wrap;text-shadow:0 1px 4px #000}
+#bar{position:fixed;left:0;right:0;bottom:0;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:rgba(0,0,0,.7);display:flex;flex-direction:column;gap:8px}
+.row{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;align-items:center}
+button{background:#2a2a2a;color:#fff;border:0;border-radius:10px;padding:0 12px;min-height:44px;font-size:15px}
+.main{background:#ffcc00;color:#000;font-weight:700}
+#rec{background:#e5352b;font-weight:700;min-width:120px}
+#msg{font-size:13px;color:#ddd;text-align:center}
+#count{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;font-size:28vh;font-weight:800;pointer-events:none;text-shadow:0 2px 12px #000}
+.sheet{position:fixed;inset:0;background:#111;padding:calc(12px + env(safe-area-inset-top)) 12px calc(12px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px}
+textarea{flex:1;background:#000;color:#fff;border:1px solid #444;border-radius:10px;padding:12px;font:18px/1.4 system-ui,sans-serif}
+.sheet video{flex:1;min-height:0}
+</style>
+</head>
+<body>
+<video id="cam" playsinline autoplay muted></video>
+<div id="view"><div id="text"></div></div>
+<div id="count" hidden></div>
+<div id="bar">
+<div id="msg">Tap “Camera on” to start.</div>
+<div class="row"><button id="on" class="main">Camera on</button><button id="rec" hidden>● Record</button><button id="flip" hidden>Flip</button><button id="scroll">Practise</button><button id="restart">Restart</button></div>
+<div class="row"><button id="slow">Speed −</button><button id="fast">Speed +</button><button id="small">A−</button><button id="big">A+</button><button id="edit">Script</button></div>
+</div>
+<div id="editor" class="sheet" hidden><textarea id="src" aria-label="Your script"></textarea><button id="done" class="main">Done</button></div>
+<div id="review" class="sheet" hidden><video id="play" controls playsinline></video><div id="note" class="row"></div><button id="save" class="main">Save video</button><button id="back">Back (discards this take)</button></div>
+<script>
+const DEFAULT="Your phone has a ridiculous number of apps.\n\nOne for ordering food, one for booking tickets, one for managing your calendar,\n\nand probably three that you downloaded once and completely forgot about.\n\nBut what if one AI could actually work across all of them?\n\nMeet Muse, Meta's personal AI assistant.\n\nAnd no, this isn't just another chatbot waiting for you to ask it what the capital of France is.\n\nMuse is designed to work more like an AI agent.\n\nYou could ask it to research a trip, organise your schedule,\n\nlook through options while shopping, or help manage your emails.\n\nThe interesting part? It's not just about getting an answer.\n\nIt's about getting things done.\n\nIt can interact with websites and connected services to work through multiple steps.\n\nAnd I think that's where things get interesting.\n\nBecause we're slowly moving away from opening ten different apps to complete one task,\n\ntowards AI that can coordinate those tasks for us.\n\nWhich sounds incredibly convenient.\n\nBut also means our phones might soon need fewer apps and a much better personal assistant.\n\nNot going to lie, that's a pretty interesting future.";
+const $=id=>document.getElementById(id),view=$('view'),text=$('text'),cam=$('cam');
+let s={wpm:130,fs:30,script:DEFAULT};
+try{Object.assign(s,JSON.parse(localStorage.getItem('tpc')||'{}'))}catch(e){}
+let stream=null,facing='user',playing=false,pos=0,last=0,timer=null,recorder=null,chunks=[],blob=null,url=null,lock=null;
+const words=()=>s.script.trim().split(/\s+/).filter(Boolean).length;
+const end=()=>Math.max(0,text.scrollHeight-parseFloat(getComputedStyle(text).paddingBottom)-view.clientHeight*.3);
+const fmt=t=>Math.floor(Math.round(t)/60)+':'+String(Math.round(t)%60).padStart(2,'0');
+const say=m=>$('msg').textContent=m;
+function store(){try{localStorage.setItem('tpc',JSON.stringify(s))}catch(e){}}
+function apply(){text.textContent=s.script;text.style.setProperty('--fs',s.fs+'px');store()}
+function info(){say(s.wpm+' words per minute · about '+fmt(words()/s.wpm*60))}
+function frame(now){
+  if(!playing)return;
+  pos+=end()/(words()/s.wpm*60||1)*Math.min(now-last,100)/1000;last=now;
+  view.scrollTop=pos;
+  if(pos>=end()){playing=false;labels();return}
+  requestAnimationFrame(frame);
+}
+function run(){playing=true;pos=view.scrollTop;last=performance.now();requestAnimationFrame(frame);labels()}
+function pause(){playing=false;clearInterval(timer);timer=null;$('count').hidden=true;labels()}
+function labels(){
+  $('scroll').textContent=playing?'Pause':'Practise';
+  const r=recorder&&recorder.state==='recording';
+  $('rec').textContent=r?'■ Stop':timer?'Cancel':'● Record';
+  $('scroll').hidden=$('restart').hidden=$('edit').hidden=!!(r||timer);
+  $('flip').hidden=!stream||!!(r||timer);
+}
+function countdown(then){
+  let n=3;$('count').textContent=n;$('count').hidden=false;
+  timer=setInterval(()=>{if(--n){$('count').textContent=n;return}clearInterval(timer);timer=null;$('count').hidden=true;then()},1000);
+  labels();
+}
+function stopTracks(){if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;cam.srcObject=null}
+async function camera(){
+  stopTracks();say('Asking for camera and microphone…');
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1920},height:{ideal:1080}},audio:true});
+    cam.srcObject=stream;cam.classList.toggle('front',facing==='user');cam.play().catch(()=>{});
+    $('on').hidden=true;$('rec').hidden=false;info();
+  }catch(e){
+    $('on').hidden=false;$('rec').hidden=true;
+    say('Camera not available. If the page just reloaded, tap “Camera on” again. Otherwise allow camera and microphone for this site in your device settings.');
+  }
+  labels();
+}
+function record(){
+  if(timer){pause();return}
+  if(recorder&&recorder.state==='recording'){recorder.stop();return}
+  if(!window.MediaRecorder){say('This browser cannot record. Use your phone camera and read from another screen.');return}
+  playing=false;view.scrollTop=pos=0;
+  countdown(async()=>{
+    try{
+      const type=['video/mp4','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
+      chunks=[];recorder=new MediaRecorder(stream,type?{mimeType:type}:{});
+      recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+      recorder.onstop=finished;recorder.start(1000);
+      try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+      run();say('Recording');
+    }catch(e){say('Recording failed to start on this device.')}
+  });
+}
+function finished(){
+  pause();if(lock){lock.release().catch(()=>{});lock=null}
+  blob=new Blob(chunks,{type:recorder.mimeType||'video/mp4'});
+  url=URL.createObjectURL(blob);$('play').src=url;$('note').textContent='';$('review').hidden=false;info();
+}
+$('on').onclick=camera;
+$('flip').onclick=()=>{facing=facing==='user'?'environment':'user';camera()};
+$('rec').onclick=record;
+$('scroll').onclick=()=>{if(playing||timer){pause();return}if(view.scrollTop>=end()-1)view.scrollTop=0;countdown(run)};
+$('restart').onclick=()=>{pause();view.scrollTop=pos=0};
+function speed(d){s.wpm=Math.max(80,Math.min(220,s.wpm+d));store();info()}
+function size(d){s.fs=Math.max(20,Math.min(60,s.fs+d));apply()}
+$('slow').onclick=()=>speed(-10);$('fast').onclick=()=>speed(10);
+$('small').onclick=()=>size(-3);$('big').onclick=()=>size(3);
+$('edit').onclick=()=>{pause();$('src').value=s.script;$('editor').hidden=false};
+$('done').onclick=()=>{s.script=$('src').value.trim()||DEFAULT;apply();view.scrollTop=pos=0;$('editor').hidden=true;info()};
+$('save').onclick=async()=>{
+  const name='reel-take.'+(blob.type.includes('webm')?'webm':'mp4');
+  const file=new File([blob],name,{type:blob.type.split(';')[0]});
+  if(navigator.canShare&&navigator.canShare({files:[file]})){
+    try{await navigator.share({files:[file]});$('note').textContent='Done. Check that the video is where you sent it.'}
+    catch(e){$('note').textContent='Not saved. Tap “Save video” to try again.'}
+    return;
+  }
+  const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
+  $('note').textContent='Download started.';
+};
+$('back').onclick=()=>{$('play').pause();$('play').removeAttribute('src');URL.revokeObjectURL(url);$('review').hidden=true;view.scrollTop=pos=0};
+addEventListener('pagehide',stopTracks);
+addEventListener('pageshow',e=>{if(e.persisted){$('on').hidden=false;$('rec').hidden=true;labels()}});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+apply();info();say('Tap “Camera on” to start.');
+</script>
+</body>
+</html>
